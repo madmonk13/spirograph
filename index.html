@@ -18,8 +18,9 @@
   body { background: #fff; transition: background 0.25s, color 0.25s; }
   body.dark { background: #000; color: #eee; }
 
-  #canvas-wrap { position: fixed; inset: 0; pointer-events: none; }
+  #canvas-wrap { position: fixed; inset: 0; pointer-events: none; transform-origin: center center; }
   canvas { position: fixed; touch-action: none; display: block; pointer-events: auto; }
+  #trail { box-shadow: 0 0 0 2px rgba(128,128,128,0.45), 0 8px 48px rgba(0,0,0,0.25); }
 
   /* Top buttons */
   .top-btn {
@@ -383,6 +384,17 @@
         <circle cx="12" cy="12" r="1.5" fill="currentColor"/>
       </svg>
       Center Canvas
+    </button>
+    <div class="mp-divider"></div>
+    <!-- Zoom 100% -->
+    <button class="mpbtn action" id="mp-zoom-reset" aria-label="Zoom 100%">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="11" cy="11" r="7"/>
+        <line x1="16.5" y1="16.5" x2="22" y2="22"/>
+        <line x1="8" y1="11" x2="14" y2="11"/>
+        <line x1="11" y1="8" x2="11" y2="14"/>
+      </svg>
+      Zoom 100%
     </button>
   </div>
 
@@ -1678,9 +1690,22 @@
   let dragging = false, dragMode = null, lastAngle = 0;
   let moveAnchorX = 0, moveAnchorY = 0;
 
+  let viewZoom = 1.0;
+  const ZOOM_MIN = 0.25, ZOOM_MAX = 4.0;
+  function applyZoom() {
+    document.getElementById('canvas-wrap').style.transform =
+      viewZoom === 1 ? '' : `scale(${viewZoom})`;
+  }
+
   function pointerXY(e) {
-    if (e.touches && e.touches.length) return { x: e.touches[0].clientX, y: e.touches[0].clientY };
-    return { x: e.clientX, y: e.clientY };
+    // Map screen coords into canvas-wrap coordinate space (inverse of CSS scale from center)
+    const sx = e.touches && e.touches.length ? e.touches[0].clientX : e.clientX;
+    const sy = e.touches && e.touches.length ? e.touches[0].clientY : e.clientY;
+    if (viewZoom === 1) return { x: sx, y: sy };
+    return {
+      x: (sx - W / 2) / viewZoom + W / 2,
+      y: (sy - H / 2) / viewZoom + H / 2,
+    };
   }
   function pointerAngle(e) {
     // Convert screen coords to canvas coords for angle calculation
@@ -1746,13 +1771,70 @@
     dragging = false;
     dragMode = null;
   }
-  gearCv.addEventListener('touchstart', onDown, { passive: false });
-  gearCv.addEventListener('touchmove',  onMove, { passive: false });
-  gearCv.addEventListener('touchend',   onUp);
-  gearCv.addEventListener('touchcancel', onUp);
+  // ---- Pinch-to-zoom (mobile) + scroll-wheel zoom (desktop) ----
+  let pinching = false;
+  let pinchStartDist = 0;
+  let pinchStartZoom = 1;
+
+  function pinchDist(e) {
+    const t = e.touches;
+    return Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  }
+
+  function onTouchStart(e) {
+    if (e.touches.length >= 2) {
+      e.preventDefault();
+      dragging = false; dragMode = null; // cancel any in-progress single-touch drag
+      pinching = true;
+      pinchStartDist = pinchDist(e);
+      pinchStartZoom = viewZoom;
+    } else {
+      pinching = false;
+      onDown(e);
+    }
+  }
+
+  function onTouchMove(e) {
+    if (pinching) {
+      if (e.touches.length >= 2) {
+        e.preventDefault();
+        const newZoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX,
+          pinchStartZoom * (pinchDist(e) / pinchStartDist)));
+        if (Math.abs(newZoom - viewZoom) > 0.005) {
+          viewZoom = newZoom;
+          applyZoom();
+        }
+      }
+    } else {
+      onMove(e);
+    }
+  }
+
+  function onTouchEnd(e) {
+    if (pinching && e.touches.length < 2) {
+      pinching = false;
+      return;
+    }
+    if (!pinching) onUp(e);
+  }
+
+  gearCv.addEventListener('touchstart',  onTouchStart,  { passive: false });
+  gearCv.addEventListener('touchmove',   onTouchMove,   { passive: false });
+  gearCv.addEventListener('touchend',    onTouchEnd,    { passive: false });
+  gearCv.addEventListener('touchcancel', onTouchEnd,    { passive: false });
   gearCv.addEventListener('mousedown',  onDown);
   window.addEventListener('mousemove',  onMove);
   window.addEventListener('mouseup',    onUp);
+
+  // Scroll wheel zoom (desktop)
+  window.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    let delta = e.deltaY;
+    if (e.deltaMode === 1) delta *= 20;   // line → px
+    if (e.deltaMode === 2) delta *= 400;  // page → px
+    viewZoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, viewZoom * Math.pow(0.999, delta)));
+    applyZoom();
+  }, { passive: false });
 
   // ---- UI: Colors ----
   let customColor = null;   // last color chosen via the native picker
@@ -2112,6 +2194,13 @@
     bgX = 0; bgY = 0;
     applyBgPan();
     showHint('Canvas centered', 1000);
+    closeMovePopup();
+  });
+
+  document.getElementById('mp-zoom-reset').addEventListener('click', () => {
+    viewZoom = 1;
+    applyZoom();
+    showHint('Zoom reset', 1000);
     closeMovePopup();
   });
 
